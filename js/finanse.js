@@ -22,7 +22,9 @@ let finUstawienie = "tydzien";  // "tydzien" | "miesiac" – co ile odnawia się
 let finOkresOd = null;          // "RRRR-MM-DD" – pierwszy dzień oglądanego okresu
 let finOkresDo = null;          // "RRRR-MM-DD" – ostatni dzień oglądanego okresu
 let finOkresy = [];             // [{ od, koniec, zaoszczedzone }] z widoku oszczednosci, rosnąco po od
-let finBudzety = [];            // [{ kategoria, kwota }] oglądanego okresu
+let finBudzety = [];            // [{ kategoria, kwota, miesieczny }] oglądanego okresu
+let finMiesWczesniej = {};      // kategoria miesięczna → wydane w jej miesiącu przed oglądanym tygodniem
+let finNowyMiesieczny = false;  // przełącznik "co miesiąc" w formularzu nowej kategorii
 let finWydatki = [];            // [{ id, data, kategoria, kwota, opis }] oglądanego okresu
 let finSumaOgolna = null;       // suma zaoszczedzone ze wszystkich okresów minus wypłaty
 let finOstatniaWyplata = null;  // { data, kwota } najnowszej wypłaty
@@ -74,7 +76,9 @@ const finEl = {
   ogolemPrzelacz: document.getElementById("fin-ogolem-przelacz"),
   ogolem: document.getElementById("fin-ogolem"),
   ostatniaWyplata: document.getElementById("fin-ostatnia-wyplata"),
-  okresWybor: document.getElementById("fin-okres-wybor")
+  okresWybor: document.getElementById("fin-okres-wybor"),
+  budzetMies: document.getElementById("fin-budzet-mies"),
+  podsumowanieMies: document.getElementById("fin-podsumowanie-mies")
 };
 
 function ustawDostepFinansow(dostep) {
@@ -86,6 +90,7 @@ function ustawDostepFinansow(dostep) {
     finOkresDo = null;
     finOkresy = [];
     finBudzety = [];
+    finMiesWczesniej = {};
     finWydatki = [];
     finSumaOgolna = null;
     finOstatniaWyplata = null;
@@ -156,14 +161,57 @@ function finCzyBiezacy() {
   return !!finOkresOd && finOkresOd <= dzis && dzis <= finOkresDo;
 }
 
-// Kwoty budżetów przeniesione z okresu z na okres na: ten sam pełny rodzaj = bez zmian, inaczej proporcjonalnie do dni
+// Kwoty budżetów przeniesione z okresu z na okres na: ten sam pełny rodzaj = bez zmian, inaczej proporcjonalnie do dni;
+// kategoria miesięczna zawsze bez zmian (to kwota na cały miesiąc)
 function finPrzeliczKwoty(budzety, z, na) {
   const rodzaj = finRodzajOkresu(z.od, z.koniec);
   const bezZmian = rodzaj && rodzaj === finRodzajOkresu(na.od, na.koniec);
   const mnoznik = finDni(na.od, na.koniec) / finDni(z.od, z.koniec);
   return budzety.map(function (b) {
-    return { kategoria: b.kategoria, kwota: bezZmian ? Number(b.kwota) : Math.round(Number(b.kwota) * mnoznik) };
+    const mies = !!b.miesieczny;
+    return { kategoria: b.kategoria, miesieczny: mies, kwota: bezZmian || mies ? Number(b.kwota) : Math.round(Number(b.kwota) * mnoznik) };
   });
+}
+
+// ----- Kategorie miesięczne w tygodniu -----
+// Kategoria z miesieczny = kwota na cały miesiąc; w tygodniu pn–nd pokazuje to, co zostało z miesiąca, i reszta przechodzi
+// na kolejny tydzień. Miesiąc budżetu = miesiąc niedzieli tygodnia (tydzień z 1. dniem zaczyna nowy miesiąc od pełnej kwoty).
+// Do oszczędności (widok oszczednosci) reszta liczy się dopiero w ostatnim tygodniu miesiąca – ta sama zasada tutaj.
+function finTydzienOgladany() {
+  return finRodzajOkresu(finOkresOd, finOkresDo) === "tydzien";
+}
+
+function finMiesiecznaWTygodniu(b) {
+  return !!b.miesieczny && finTydzienOgladany();
+}
+
+// Poniedziałek tygodnia z 1. dniem miesiąca, do którego należy tydzień kończący się w niedzielę koniec
+function finPoczatekMiesiacaBudzetu(koniec) {
+  return isoZDaty(poniedzialekTygodnia(finDataZIso(koniec.slice(0, 8) + "01")));
+}
+
+function finOstatniTydzienMiesiaca() {
+  return finPrzesunDni(finOkresDo, 7).slice(0, 7) !== finOkresDo.slice(0, 7);
+}
+
+// Ile jest do wydania w oglądanym okresie (kategoria miesięczna: kwota minus wydane wcześniej w jej miesiącu)
+function finLimit(b) {
+  const kwota = Number(b.kwota) || 0;
+  return finMiesiecznaWTygodniu(b) ? kwota - (finMiesWczesniej[b.kategoria] || 0) : kwota;
+}
+
+function finBudzetDostepny() {
+  return finBudzety.reduce(function (s, b) { return s + finLimit(b); }, 0);
+}
+
+// Zaoszczędzone w okresie tak jak w widoku oszczednosci: reszta kategorii miesięcznej tylko w ostatnim tygodniu miesiąca
+function finZaoszczedzoneOkresu() {
+  const ostatni = finOstatniTydzienMiesiaca();
+  const budzet = finBudzety.reduce(function (s, b) {
+    if (!finMiesiecznaWTygodniu(b)) return s + (Number(b.kwota) || 0);
+    return s + (ostatni ? finLimit(b) : finWydanoKategorii(b.kategoria));
+  }, 0);
+  return budzet - finSuma(finWydatki);
 }
 
 // "tygodnia" / "miesiąca" / "okresu" itd. dla oglądanego okresu
@@ -389,7 +437,7 @@ async function wczytajOkresFinansow(od, nd) {
   const nr = ++finZapytanieNr;
   const uid = finUid();
   const [budz, wyd] = await Promise.all([
-    db.from("budzety").select("kategoria, kwota").eq("user_id", uid).eq("tydzien_od", od),
+    db.from("budzety").select("kategoria, kwota, miesieczny").eq("user_id", uid).eq("tydzien_od", od),
     db.from("wydatki").select("id, data, kategoria, kwota, opis").eq("user_id", uid)
       .gte("data", od).lte("data", nd).order("id", { ascending: true })
   ]);
@@ -406,12 +454,32 @@ async function wczytajOkresFinansow(od, nd) {
     budzety = await finSkopiujBudzety(od, nd);
     if (nr !== finZapytanieNr) return;
   }
+  const wczesniej = await finWczytajMiesWczesniej(budzety, od, nd);
+  if (nr !== finZapytanieNr) return;
+  finMiesWczesniej = wczesniej;
   finBudzety = budzety;
   finSortujBudzety();
   finWydatki = wyd.data || [];
   finLadowanie = false;
   renderFinanse();
   if (!finBudzety.length) finUstawPanel(true);
+}
+
+// Wydatki kategorii miesięcznych w ich miesiącu przed oglądanym tygodniem (tylko tydzień pn–nd); { kategoria: suma }
+async function finWczytajMiesWczesniej(budzety, od, nd) {
+  const kategorie = budzety.filter(function (b) { return b.miesieczny; }).map(function (b) { return b.kategoria; });
+  const poczatek = finPoczatekMiesiacaBudzetu(nd);
+  if (!kategorie.length || finRodzajOkresu(od, nd) !== "tydzien" || poczatek >= od) return {};
+  const { data, error } = await db.from("wydatki").select("kategoria, kwota").eq("user_id", finUid())
+    .in("kategoria", kategorie).gte("data", poczatek).lte("data", finPrzesunDni(od, -1));
+  if (error) {
+    console.error(error);
+    pokazToast("Nie udało się wczytać wydatków z początku miesiąca.", "blad");
+    return {};
+  }
+  const sumy = {};
+  (data || []).forEach(function (w) { sumy[w.kategoria] = (sumy[w.kategoria] || 0) + (Number(w.kwota) || 0); });
+  return sumy;
 }
 
 // Okres bez budżetów: kopia z ostatniego wcześniejszego okresu, który je ma, zapisana dla tego okresu
@@ -422,7 +490,7 @@ async function finSkopiujBudzety(od, nd) {
   if (!okresZrodla) return [];
   const zrodlo = await db
     .from("budzety")
-    .select("kategoria, kwota")
+    .select("kategoria, kwota, miesieczny")
     .eq("user_id", finUid())
     .eq("tydzien_od", okresZrodla.od);
   if (zrodlo.error || !zrodlo.data || !zrodlo.data.length) {
@@ -430,7 +498,9 @@ async function finSkopiujBudzety(od, nd) {
     return [];
   }
   const budzety = finPrzeliczKwoty(zrodlo.data, okresZrodla, { od: od, koniec: nd });
-  const wiersze = budzety.map(function (b) { return { tydzien_od: od, okres_do: nd, kategoria: b.kategoria, kwota: b.kwota }; });
+  const wiersze = budzety.map(function (b) {
+    return { tydzien_od: od, okres_do: nd, kategoria: b.kategoria, kwota: b.kwota, miesieczny: b.miesieczny };
+  });
   const { error } = await db.from("budzety").upsert(wiersze, { onConflict: "user_id,tydzien_od,kategoria" });
   if (error) {
     console.error(error);
@@ -464,9 +534,9 @@ async function finZmienUstawienieOkresu(nowe) {
   const zapisany = finOkresy.some(function (o) { return o.od === biezacy.od; });
   if (zapisany && finRodzajOkresu(biezacy.od, biezacy.koniec) !== nowe) {
     const nowy = { od: biezacy.od, koniec: finOkresWgUstawienia(dzis).koniec };
-    const budz = await db.from("budzety").select("kategoria, kwota").eq("user_id", uid).eq("tydzien_od", biezacy.od);
+    const budz = await db.from("budzety").select("kategoria, kwota, miesieczny").eq("user_id", uid).eq("tydzien_od", biezacy.od);
     const wiersze = budz.error ? [] : finPrzeliczKwoty(budz.data || [], biezacy, nowy).map(function (b) {
-      return { tydzien_od: nowy.od, okres_do: nowy.koniec, kategoria: b.kategoria, kwota: b.kwota };
+      return { tydzien_od: nowy.od, okres_do: nowy.koniec, kategoria: b.kategoria, kwota: b.kwota, miesieczny: b.miesieczny };
     });
     const zapis = budz.error ? budz : (wiersze.length
       ? await db.from("budzety").upsert(wiersze, { onConflict: "user_id,tydzien_od,kategoria" })
@@ -492,12 +562,16 @@ async function finZmienUstawienieOkresu(nowe) {
 }
 
 // ----- Zapis -----
-async function finZapiszBudzet(kategoria, kwota) {
+// miesieczny pominięty = bez zmian (nowa kategoria: tygodniowa)
+async function finZapiszBudzet(kategoria, kwota, miesieczny) {
   const od = finOkresOd;
   kategoria = kategoria.trim();
+  const istniejacyPrzed = finBudzety.find(function (b) { return b.kategoria === kategoria; });
+  const mies = miesieczny === undefined ? !!(istniejacyPrzed && istniejacyPrzed.miesieczny) : !!miesieczny;
+  const zmianaRodzaju = mies !== !!(istniejacyPrzed && istniejacyPrzed.miesieczny);
   const { error } = await db
     .from("budzety")
-    .upsert({ tydzien_od: od, okres_do: finOkresDo, kategoria: kategoria, kwota: kwota }, { onConflict: "user_id,tydzien_od,kategoria" });
+    .upsert({ tydzien_od: od, okres_do: finOkresDo, kategoria: kategoria, kwota: kwota, miesieczny: mies }, { onConflict: "user_id,tydzien_od,kategoria" });
   if (error) {
     console.error(error);
     pokazToast("Nie udało się zapisać budżetu.", "blad");
@@ -505,10 +579,18 @@ async function finZapiszBudzet(kategoria, kwota) {
   }
   if (od !== finOkresOd) return true;
   const istniejacy = finBudzety.find(function (b) { return b.kategoria === kategoria; });
-  if (istniejacy) istniejacy.kwota = kwota;
-  else {
-    finBudzety.push({ kategoria: kategoria, kwota: kwota });
+  if (istniejacy) {
+    istniejacy.kwota = kwota;
+    istniejacy.miesieczny = mies;
+  } else {
+    finBudzety.push({ kategoria: kategoria, kwota: kwota, miesieczny: mies });
     finSortujBudzety();
+  }
+  if (mies && zmianaRodzaju) {
+    const nr = finZapytanieNr;
+    const wczesniej = await finWczytajMiesWczesniej(finBudzety, finOkresOd, finOkresDo);
+    if (od !== finOkresOd || nr !== finZapytanieNr) return true;
+    finMiesWczesniej = wczesniej;
   }
   renderFinanse();
   wczytajSumeOszczednosci();
@@ -611,7 +693,7 @@ function renderFinNawigacje() {
 }
 
 function renderFinGlowna() {
-  const budzet = finSuma(finBudzety);
+  const budzet = finBudzetDostepny();
   const wydano = finSuma(finWydatki);
   const zostalo = budzet - wydano;
   const biezacy = finCzyBiezacy();
@@ -678,7 +760,7 @@ function finUtworzDzien() {
 
 function renderFinFiolki() {
   const wydano = finSuma(finWydatki);
-  const budzet = finSuma(finBudzety);
+  const budzet = finBudzetDostepny();
   finEl.wydaneZ.textContent = finLadowanie ? "" : finKwota(wydano) + " z " + finKwota(budzet) + " zł wydane";
 
   finEl.fiolkiPusto.hidden = finLadowanie || finBudzety.length > 0;
@@ -699,7 +781,7 @@ function renderFinFiolki() {
     return btn;
   }, function (btn, kat, i, nowy) {
     const b = finBudzety[i];
-    const limit = Number(b.kwota) || 0;
+    const limit = finLimit(b);
     const wyd = finWydanoKategorii(kat);
     const zostalo = limit - wyd;
     const ponad = zostalo < 0;
@@ -709,7 +791,10 @@ function renderFinFiolki() {
     btn.style.setProperty("--k", finKolor(kat));
     btn.classList.toggle("fin-przekroczone", ponad);
     btn.setAttribute("aria-pressed", String(kat === finWybranaKat));
-    btn.setAttribute("aria-label", kat + ": zostało " + finZl(zostalo) + " z " + finZl(limit));
+    const mies = finMiesiecznaWTygodniu(b);
+    btn.classList.toggle("fin-fiolka-mies", mies);
+    btn.setAttribute("aria-label", kat + ": zostało " + finZl(zostalo) + " z " + finZl(limit) +
+      (mies ? " (budżet miesięczny " + finZl(Number(b.kwota) || 0) + ")" : ""));
     btn.querySelector(".fin-plyn").style.height = poziom + "%";
     btn.querySelector(".fin-fiolka-wartosc").textContent = finKwota(Math.round(zostalo), true);
     btn.querySelector(".fin-fiolka-nazwa").textContent = kat;
@@ -720,7 +805,11 @@ function renderFinFiolki() {
 
 function renderFinPanel() {
   finEl.panelInfo.textContent = "Zmiany kwot dotyczą tylko " + finSlowoOkresu("tygodnia", "miesiąca", "okresu") + " " +
-    finZakresOkresu(finOkresOd, finOkresDo) + ".";
+    finZakresOkresu(finOkresOd, finOkresDo) + "." + (finTydzienOgladany()
+      ? " Kategoria „/ mies.” ma kwotę na cały miesiąc – co zostanie, przechodzi na kolejny tydzień aż do nowego miesiąca."
+      : "");
+  finEl.budzetMies.hidden = !finTydzienOgladany();
+  finEl.budzetMies.setAttribute("aria-pressed", String(finNowyMiesieczny));
   finSynchronizuj(finEl.panelLista, finBudzety.map(function (b) { return b.kategoria; }), function (kat) {
     const wiersz = document.createElement("div");
     wiersz.className = "fin-panel-wiersz";
@@ -758,15 +847,37 @@ function renderFinPanel() {
     zl.className = "fin-panel-zl";
     zl.textContent = "zł";
 
+    // Tydzień / miesiąc: kategoria miesięczna ma kwotę na cały miesiąc, a reszta przechodzi na kolejne tygodnie
+    const rodzaj = document.createElement("button");
+    rodzaj.type = "button";
+    rodzaj.className = "fin-panel-rodzaj";
+    rodzaj.addEventListener("click", async function () {
+      const b = finBudzety.find(function (x) { return x.kategoria === kat; });
+      if (!b || rodzaj.disabled) return;
+      rodzaj.disabled = true;
+      const nowy = !b.miesieczny;
+      const ok = await finZapiszBudzet(kat, Number(b.kwota) || 0, nowy);
+      rodzaj.disabled = false;
+      if (ok) pokazToast(nowy ? "„" + kat + "” ma teraz budżet na miesiąc – wpisz kwotę na cały miesiąc." : "„" + kat + "” ma teraz budżet na tydzień.", "sukces");
+    });
+
     const usun = finPrzyciskUsun("Usuń kategorię " + kat);
     usun.addEventListener("click", function () { finPotwierdzKlik(usun, function () { finUsunBudzet(kat); }); });
 
-    wiersz.append(kropka, opis, pole, zl, usun);
+    wiersz.append(kropka, opis, rodzaj, pole, zl, usun);
     return wiersz;
   }, function (wiersz, kat, i) {
     const b = finBudzety[i];
+    const mies = finMiesiecznaWTygodniu(b);
     wiersz.style.setProperty("--k", finKolor(kat));
-    wiersz.querySelector(".fin-panel-wydano").textContent = "wydano " + finZl(finWydanoKategorii(kat));
+    wiersz.querySelector(".fin-panel-wydano").textContent = mies
+      ? "w miesiącu wydano " + finZl((finMiesWczesniej[kat] || 0) + finWydanoKategorii(kat))
+      : "wydano " + finZl(finWydanoKategorii(kat));
+    const rodzaj = wiersz.querySelector(".fin-panel-rodzaj");
+    rodzaj.hidden = !finTydzienOgladany();
+    rodzaj.textContent = b.miesieczny ? "/ mies." : "/ tydz.";
+    rodzaj.setAttribute("aria-pressed", String(!!b.miesieczny));
+    rodzaj.setAttribute("aria-label", kat + ": budżet " + (b.miesieczny ? "na miesiąc" : "na tydzień") + ", zmień");
     const pole = wiersz.querySelector("input");
     const wartosc = finKwotaDoPola(Number(b.kwota) || 0);
     if (document.activeElement !== pole && pole.dataset.wartosc !== wartosc) pole.value = wartosc;
@@ -897,9 +1008,12 @@ function renderFinWydatki() {
 }
 
 function renderFinPodsumowanieOkresu() {
-  const budzet = finSuma(finBudzety);
+  const budzet = finBudzetDostepny();
   const wydano = finSuma(finWydatki);
-  const zaoszczedzone = budzet - wydano;
+  const zaoszczedzone = finZaoszczedzoneOkresu();
+  // Reszta kategorii miesięcznych nie jest jeszcze zaoszczędzona, póki miesiąc trwa
+  finEl.podsumowanieMies.hidden = finLadowanie || finOstatniTydzienMiesiaca() ||
+    !finBudzety.some(function (b) { return finMiesiecznaWTygodniu(b); });
   finEl.podsumowanieTytul.textContent = "Podsumowanie " + finSlowoOkresu("tygodnia", "miesiąca", "okresu");
   finEl.tydzBudzet.textContent = finLadowanie ? "…" : finZl(budzet);
   finEl.tydzWydano.textContent = finLadowanie ? "…" : finZl(wydano);
@@ -1068,12 +1182,19 @@ document.getElementById("fin-budzet-form").addEventListener("submit", async func
     return;
   }
   const istnieje = finBudzety.some(function (b) { return b.kategoria === nazwa; });
-  if (await finZapiszBudzet(nazwa, kwota)) {
+  if (await finZapiszBudzet(nazwa, kwota, finTydzienOgladany() ? finNowyMiesieczny : undefined)) {
     poleNazwa.value = "";
     poleKwota.value = "";
+    finNowyMiesieczny = false;
+    renderFinPanel();
     if (!finWybranaKat) finWybierzKategorie(nazwa);
     pokazToast(istnieje ? "Zmieniono budżet kategorii." : "Dodano kategorię.", "sukces");
   }
+});
+
+finEl.budzetMies.addEventListener("click", function () {
+  finNowyMiesieczny = !finNowyMiesieczny;
+  finEl.budzetMies.setAttribute("aria-pressed", String(finNowyMiesieczny));
 });
 
 // Pole kwoty: tylko cyfry i jeden przecinek, maks. 2 miejsca po przecinku

@@ -427,6 +427,31 @@
   backdrop-filter: none;
 }
 #widok-finanse .fin-budzet-form input { height: 44px; padding: 0 16px; }
+/* Tydzień / miesiąc kategorii: przełącznik w wierszu panelu i w formularzu nowej kategorii */
+#widok-finanse .fin-panel-rodzaj,
+#widok-finanse .fin-budzet-mies {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fin-pomocniczy);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+#widok-finanse .fin-panel-rodzaj[aria-pressed="true"],
+#widok-finanse .fin-budzet-mies[aria-pressed="true"] {
+  background: rgba(214, 208, 192, 0.26);
+  color: #fff;
+  box-shadow: inset 1px 1px 0 -0.5px rgba(255, 255, 255, 0.5);
+}
+#widok-finanse .fin-panel-rodzaj:disabled { opacity: 0.6; cursor: default; }
+#widok-finanse .fin-budzet-mies { grid-column: 1 / -1; justify-self: start; min-height: 36px; padding: 0 14px; }
+#widok-finanse .fin-panel-rodzaj[hidden],
+#widok-finanse .fin-budzet-mies[hidden] { display: none; }
 #widok-finanse .fin-btn-dodaj {
   min-height: 44px;
   padding: 0 18px;
@@ -700,6 +725,8 @@
   #widok-finanse .fin-dzien path,
   #widok-finanse .fin-szybki,
   #widok-finanse .fin-okres-wybor button,
+  #widok-finanse .fin-panel-rodzaj,
+  #widok-finanse .fin-budzet-mies,
   #widok-finanse .fin-wyplac,
   #widok-finanse .fin-fiolka,
   #widok-finanse .fin-zapisz { transition: none; }

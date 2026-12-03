@@ -1158,6 +1158,7 @@ try {
         <input type="text" id="fin-budzet-nazwa" placeholder="Kategoria" aria-label="Nazwa kategorii" maxlength="40" autocomplete="off">
         <input type="text" id="fin-budzet-kwota" inputmode="decimal" placeholder="Kwota" aria-label="Kwota budżetu" autocomplete="off">
         <button type="submit" class="fin-btn-dodaj">Dodaj</button>
+        <button type="button" id="fin-budzet-mies" class="fin-budzet-mies" aria-pressed="false">Kwota na cały miesiąc</button>
       </form>
     </div>
 
@@ -1202,6 +1203,7 @@ try {
       <div class="fin-podsumowanie-wiersz"><span>Budżet łącznie</span><b id="fin-tydz-budzet">–</b></div>
       <div class="fin-podsumowanie-wiersz"><span>Wydano</span><b id="fin-tydz-wydano">–</b></div>
       <div class="fin-podsumowanie-wiersz fin-podsumowanie-glowny"><span>Zaoszczędzone</span><b id="fin-tydz-zaoszczedzone">–</b></div>
+      <p id="fin-podsumowanie-mies" class="fin-wyplac-opis" hidden>Reszta budżetów miesięcznych przechodzi na kolejny tydzień – do oszczędności liczy się w ostatnim tygodniu miesiąca.</p>
       <button type="button" id="fin-wyplac" class="fin-wyplac" disabled>Wypłać</button>
       <p class="fin-wyplac-opis">Wypłata zeruje licznik „Łącznie zaoszczędzone”.</p>
     </div>
