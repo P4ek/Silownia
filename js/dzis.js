@@ -535,7 +535,7 @@ function renderDzisMisja(stan) {
     '<div class="dzis-misja-srodek"><span class="dzis-misja-tekst">' + dzisEsc(m.zasada.nazwa) + "</span>" + pieczatki + "</div>" + przycisk;
 }
 
-// Budżet tygodnia (reguła Majątku z kategorią wydatków, np. 200 zł na jedzenie): ile zostało do niedzieli.
+// Budżet tygodnia (tygodniowe budżety z Oszczędności pobrane z gotówki w tym tygodniu): ile zostało do niedzieli.
 // Dane z majBudzetTygodnia (majatek.js); nie wlicza się do wyniku dnia.
 function dzisBudzetDane() {
   const b = dzisGotowe.budzet ? majBudzetTygodnia : null;

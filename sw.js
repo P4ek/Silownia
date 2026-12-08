@@ -1,4 +1,4 @@
-const CACHE_NAME = "silownia-v80";
+const CACHE_NAME = "silownia-v81";
 const ASSETS = [
   "./",
   "./index.html",

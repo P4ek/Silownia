@@ -49,10 +49,12 @@ let majFlipKlucz = null;        // z flip_hub_polaczenie; null = konto niepołą
 let majFlip = null;             // { w_telefonach, wolne, na_stanie, sprzedane, zysk, pobrano }
 let majFlipStan = "brak";       // "brak" | "laduje" | "ok" | "blad"
 let majAutomaty = [];           // [{ id, konto, kwota, opis, dzien_tygodnia, godzina, od_daty }]
+// Budżety z Oszczędności pobrane z gotówki (budzety_pobrania, Edge Function majatek-automaty), jeszcze nierozliczone
+let majPobrania = [];           // [{ kategoria, okres_od, okres_do, kwota, miesieczny }]
 const MAJ_KLUCZ_AUTOMAT = "majatek-automat-widziany"; // localStorage: id ostatniego pokazanego ruchu z automatu
 const MAJ_DNI_SKROT = ["", "pn", "wt", "śr", "czw", "pt", "sob", "nd"];
-// Budżet tygodnia dla ekranu Dziś: reguła z kategoria_wydatkow + suma wydatków tej kategorii od poniedziałku;
-// null = brak reguły-budżetu albo brak dostępu (majWczytajBudzetTygodnia ze start.js i po zmianie wydatków)
+// Budżet tygodnia dla ekranu Dziś: tygodniowe budżety pobrane z gotówki w tym tygodniu + ich wydatki od poniedziałku;
+// null = brak pobranych budżetów albo brak dostępu (majWczytajBudzetTygodnia ze start.js i po zmianie wydatków)
 let majBudzetTygodnia = null;   // { opis, kategoria, budzet, wydano }
 
 // Wykres gotówki w czasie (Chart.js): jedna seria, saldo na koniec dnia; kolor sprawdzony walidatorem dla tła #101217
@@ -90,6 +92,7 @@ function ustawDostepMajatku(dostep) {
     majFlip = null;
     majFlipStan = "brak";
     majAutomaty = [];
+    majPobrania = [];
     majBudzetTygodnia = null;
     majWczytane = false;
     if (navMajatek.classList.contains("aktywny")) {
@@ -127,16 +130,18 @@ async function majWejscie() {
   majWczytane = true;
   majLadowanie = true;
   renderMajatek();
-  const [ruchy, pozycje, flip, automaty] = await Promise.all([
+  const [ruchy, pozycje, flip, automaty, pobrania] = await Promise.all([
     db.from("majatek_ruchy")
-      .select("id, konto, data, kwota, opis, automat_id")
+      .select("id, konto, data, kwota, opis, automat_id, budzet_pobranie_id")
       .eq("user_id", finUid())
       .order("data", { ascending: false })
       .order("id", { ascending: false }),
     db.from("inwestycje_pozycje").select("id, symbol, ilosc").eq("user_id", finUid()).order("symbol"),
     db.from("flip_hub_polaczenie").select("klucz").eq("user_id", finUid()).maybeSingle(),
     db.from("majatek_automaty").select("id, konto, kwota, opis, dzien_tygodnia, godzina, od_daty")
-      .eq("user_id", finUid()).eq("aktywny", true).order("id")
+      .eq("user_id", finUid()).eq("aktywny", true).order("id"),
+    db.from("budzety_pobrania").select("kategoria, okres_od, okres_do, kwota, miesieczny")
+      .eq("user_id", finUid()).eq("rozliczone", false)
   ]);
   majLadowanie = false;
   const error = ruchy.error || pozycje.error;
@@ -151,6 +156,7 @@ async function majWejscie() {
   majPozycje = (pozycje.data || []).map(function (p) { return Object.assign({}, p, { ilosc: Number(p.ilosc) }); });
   majFlipKlucz = flip.data ? flip.data.klucz : null;
   majAutomaty = (automaty.data || []).map(function (a) { return Object.assign({}, a, { kwota: Number(a.kwota) }); });
+  majPobrania = (pobrania.data || []).map(function (p) { return Object.assign({}, p, { kwota: Number(p.kwota) }); });
   renderMajatek();
   majOdswiezCeny();
   majOdswiezFlipy();
@@ -203,9 +209,9 @@ async function majSprawdzAutomaty() {
   let widziany = 0;
   try { widziany = Number(localStorage.getItem(MAJ_KLUCZ_AUTOMAT)) || 0; } catch (e) {}
   const { data, error } = await db.from("majatek_ruchy")
-    .select("id, konto, data, kwota, opis, automat_id")
+    .select("id, konto, data, kwota, opis, automat_id, budzet_pobranie_id")
     .eq("user_id", finUid())
-    .not("automat_id", "is", null)
+    .or("automat_id.not.is.null,budzet_pobranie_id.not.is.null")
     .gt("id", widziany)
     .gte("data", isoZDaty(new Date(Date.now() - 8 * 86400000)))
     .order("id");
@@ -222,41 +228,60 @@ async function majSprawdzAutomaty() {
     }
   }
   const konto = function (r) { return r.konto === "gotowka" ? "gotówki" : MAJ_KONTA[r.konto].nazwa; };
-  const pobranie = nowe[nowe.length - 1];
-  let tekst = pobranie.opis + ": " + (pobranie.kwota < 0 ? "odjęto " : "dodano ") + finZl(Math.abs(pobranie.kwota)) +
-    (pobranie.kwota < 0 ? " z " : " do ") + konto(pobranie) + " na ten tydzień.";
-  // Rozliczenie poprzedniego tygodnia ("Zostało z: …" / "Ponad: …") dodane razem z pobraniem
-  nowe.slice(0, -1).forEach(function (r) {
-    tekst += r.kwota > 0
-      ? " Z zeszłego tygodnia zostało " + finZl(r.kwota) + " – wróciło do " + konto(r) + "."
-      : " Zeszły tydzień ponad budżet o " + finZl(-r.kwota) + ".";
-  });
-  pokazToast(tekst, "sukces");
+  // Rozliczenia poprzedniego okresu ("Zostało z: …" / "Ponad: …") i nowe pobrania
+  const czyRozliczenie = function (r) { return /^(Zostało z|Ponad):/.test(r.opis || ""); };
+  const pobrania = nowe.filter(function (r) { return !czyRozliczenie(r); });
+  const reszta = Math.round(nowe.filter(czyRozliczenie).reduce(function (s, r) { return s + r.kwota; }, 0) * 100) / 100;
+  let tekst = "";
+  if (pobrania.length === 1) {
+    const p = pobrania[0];
+    tekst = p.opis + ": " + (p.kwota < 0 ? "odjęto " : "dodano ") + finZl(Math.abs(p.kwota)) + (p.kwota < 0 ? " z " : " do ") + konto(p) + ".";
+  } else if (pobrania.length) {
+    const suma = pobrania.reduce(function (s, r) { return s + r.kwota; }, 0);
+    tekst = "Budżety: " + (suma < 0 ? "odjęto " : "dodano ") + finZl(Math.abs(suma)) + (suma < 0 ? " z " : " do ") + konto(pobrania[0]) +
+      " (" + pobrania.map(function (r) { return r.opis.replace(/^Budżet( miesięczny)?: /, ""); }).join(", ") + ").";
+  }
+  if (reszta) {
+    tekst += (tekst ? " " : "") + (reszta > 0
+      ? "Z poprzedniego okresu zostało " + finZl(reszta) + " – wróciło do gotówki."
+      : "Poprzedni okres ponad budżet o " + finZl(-reszta) + ".");
+  }
+  if (tekst) pokazToast(tekst, "sukces");
+  if (majWczytane && !majLadowanie) majOdswiezPobrania();
   majWczytajBudzetTygodnia();
 }
 
-// Budżet tygodnia (ekran Dziś): pierwsza aktywna reguła z kategorią wydatków i wydatki tej kategorii od poniedziałku
+// Pigułki pod gotówką po nowym pobraniu albo rozliczeniu
+async function majOdswiezPobrania() {
+  const { data, error } = await db.from("budzety_pobrania").select("kategoria, okres_od, okres_do, kwota, miesieczny")
+    .eq("user_id", finUid()).eq("rozliczone", false);
+  if (error) return;
+  majPobrania = (data || []).map(function (p) { return Object.assign({}, p, { kwota: Number(p.kwota) }); });
+  renderMajatek();
+}
+
+// Budżet tygodnia (ekran Dziś): tygodniowe budżety pobrane z gotówki w tym tygodniu i wydatki ich kategorii od poniedziałku
 async function majWczytajBudzetTygodnia() {
   if (!majDostep) return;
-  const { data: reguly, error } = await db.from("majatek_automaty").select("opis, kwota, kategoria_wydatkow")
-    .eq("user_id", finUid()).eq("aktywny", true).not("kategoria_wydatkow", "is", null).lt("kwota", 0).order("id").limit(1);
-  if (error || !reguly || !reguly.length) {
+  const od = isoZDaty(poniedzialekTygodnia(new Date()));
+  const { data: pobrania, error } = await db.from("budzety_pobrania").select("kategoria, kwota")
+    .eq("user_id", finUid()).eq("miesieczny", false).eq("okres_od", od).order("kategoria");
+  if (error || !pobrania || !pobrania.length) {
     majBudzetTygodnia = null;
     dzisDaneGotowe("budzet");
     return;
   }
-  const regula = reguly[0];
-  const od = isoZDaty(poniedzialekTygodnia(new Date()));
+  const kategorie = pobrania.map(function (p) { return p.kategoria; });
   const { data: wydatki, error: blad } = await db.from("wydatki").select("kwota")
-    .eq("user_id", finUid()).eq("kategoria", regula.kategoria_wydatkow).gte("data", od).lte("data", finPrzesunDni(od, 6));
+    .eq("user_id", finUid()).in("kategoria", kategorie).gte("data", od).lte("data", finPrzesunDni(od, 6));
   if (blad) {
     console.error(blad);
     return;
   }
   majBudzetTygodnia = {
-    opis: regula.opis,
-    kategoria: regula.kategoria_wydatkow,
-    budzet: -Number(regula.kwota),
+    opis: kategorie.length === 1 ? "Budżet: " + kategorie[0] : "Budżety tygodnia",
+    kategoria: kategorie,
+    budzet: pobrania.reduce(function (s, p) { return s + Number(p.kwota); }, 0),
     wydano: finSuma(wydatki || [])
   };
   dzisDaneGotowe("budzet");
@@ -437,6 +462,11 @@ function renderMajGotowka() {
       wartosc: majZeZnakiem(a.kwota),
       klasa: majKlasaZnaku(a.kwota)
     });
+  });
+  // Budżety z Oszczędności pobrane z gotówki w bieżącym okresie (tygodniowe w pn 7:00, miesięczne 1. dnia 7:00)
+  [false, true].forEach(function (mies) {
+    const suma = majPobrania.filter(function (p) { return p.miesieczny === mies; }).reduce(function (s, p) { return s + p.kwota; }, 0);
+    if (suma) fakty.push({ tekst: mies ? "budżety miesiąca, 1. dnia 7:00" : "budżety tygodnia, co pn 7:00", wartosc: majZeZnakiem(-suma), klasa: "minus" });
   });
   majRysujFakty(majEl.fakty, fakty);
 }
@@ -900,7 +930,7 @@ function renderMajListe(konto) {
     const meta = document.createElement("span");
     meta.className = "maj-ruch-meta";
     meta.textContent = (r.data === dzisiaj() ? "dziś" : finSkrotDnia(r.data) + " " + finDzienMies(finDataZIso(r.data))) +
-      (r.automat_id ? " · automatycznie" : "");
+      (r.automat_id || r.budzet_pobranie_id ? " · automatycznie" : "");
     teksty.append(opis, meta);
     const kwota = document.createElement("span");
     kwota.className = "maj-ruch-kwota";
